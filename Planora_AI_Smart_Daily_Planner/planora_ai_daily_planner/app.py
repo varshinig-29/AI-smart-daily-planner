@@ -1,41 +1,54 @@
+
 import streamlit as st
 import sqlite3
 import hashlib
 import hmac
 import secrets
 import re
+
 from datetime import datetime, date
 from pathlib import Path
 
+
 # =========================================================
 # PLANORA - AI SMART DAILY PLANNER
+# 3D FUTURISTIC GLASSMORPHISM THEME
 # =========================================================
 
 st.set_page_config(
     page_title="Planora | Smart Daily Planner",
-    page_icon="📅",
+    page_icon="💜",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
 DB_PATH = Path(__file__).with_name("planner.db")
+
 PBKDF2_ITERATIONS = 300_000
+
 LEGACY_SALT = b"planora-password-salt-v1"
 
 
 # =========================================================
-# DATABASE
+# DATABASE CONNECTION
 # =========================================================
 
 def get_db():
+
     conn = sqlite3.connect(DB_PATH, timeout=30)
+
     conn.row_factory = sqlite3.Row
+
     conn.execute("PRAGMA foreign_keys = ON")
+
     return conn
 
 
+# =========================================================
+# DATABASE INITIALIZATION AND MIGRATION
+# =========================================================
+
 def init_db():
-    """Create tables and migrate the original database."""
 
     with get_db() as conn:
 
@@ -63,6 +76,8 @@ def init_db():
             )
         """)
 
+        # Check existing columns
+
         columns = {
             row["name"]
             for row in conn.execute(
@@ -70,54 +85,45 @@ def init_db():
             ).fetchall()
         }
 
-        if "user_id" not in columns:
-            conn.execute(
-                "ALTER TABLE tasks ADD COLUMN user_id INTEGER"
-            )
+        # Add missing columns safely
 
-        if "category" not in columns:
-            conn.execute("""
-                ALTER TABLE tasks
-                ADD COLUMN category TEXT NOT NULL DEFAULT 'Personal'
-            """)
+        migrations = {
+            "user_id": "INTEGER",
+            "category": "TEXT NOT NULL DEFAULT 'Personal'",
+            "priority": "TEXT NOT NULL DEFAULT 'Medium'",
+            "due_time": "TEXT NOT NULL DEFAULT '17:00'",
+            "completed": "INTEGER NOT NULL DEFAULT 0",
+            "created_at": "TEXT NOT NULL DEFAULT ''"
+        }
 
-        if "priority" not in columns:
-            conn.execute("""
-                ALTER TABLE tasks
-                ADD COLUMN priority TEXT NOT NULL DEFAULT 'Medium'
-            """)
+        for column, definition in migrations.items():
 
-        if "due_time" not in columns:
-            conn.execute("""
-                ALTER TABLE tasks
-                ADD COLUMN due_time TEXT NOT NULL DEFAULT '17:00'
-            """)
+            if column not in columns:
 
-        if "completed" not in columns:
-            conn.execute("""
-                ALTER TABLE tasks
-                ADD COLUMN completed INTEGER NOT NULL DEFAULT 0
-            """)
+                conn.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {column} {definition}"
+                )
 
-        if "created_at" not in columns:
-            conn.execute("""
-                ALTER TABLE tasks
-                ADD COLUMN created_at TEXT NOT NULL DEFAULT ''
-            """)
+        # Assign old tasks to first registered user
 
-        first_user = conn.execute(
-            "SELECT id FROM users ORDER BY id LIMIT 1"
-        ).fetchone()
+        first_user = conn.execute("""
+            SELECT id
+            FROM users
+            ORDER BY id
+            LIMIT 1
+        """).fetchone()
 
         if first_user:
-            conn.execute(
-                "UPDATE tasks SET user_id = ? WHERE user_id IS NULL",
-                (first_user["id"],)
-            )
+
+            conn.execute("""
+                UPDATE tasks
+                SET user_id = ?
+                WHERE user_id IS NULL
+            """, (first_user["id"],))
 
 
 # =========================================================
-# PASSWORD HASHING
+# PASSWORD SECURITY
 # =========================================================
 
 def hash_password(password):
@@ -142,12 +148,13 @@ def verify_password(password, stored_hash):
     if stored_hash.startswith("pbkdf2_sha256$"):
 
         try:
+
             algorithm, iterations, salt_hex, digest_hex = (
                 stored_hash.split("$")
             )
 
             calculated = hashlib.pbkdf2_hmac(
-                algorithm.replace("pbkdf2_", ""),
+                "sha256",
                 password.encode("utf-8"),
                 bytes.fromhex(salt_hex),
                 int(iterations)
@@ -159,7 +166,10 @@ def verify_password(password, stored_hash):
             )
 
         except (ValueError, TypeError):
+
             return False
+
+    # Support previous Planora password hashes
 
     legacy_digest = hashlib.pbkdf2_hmac(
         "sha256",
@@ -175,7 +185,7 @@ def verify_password(password, stored_hash):
 
 
 # =========================================================
-# USER AUTHENTICATION
+# USER LOGIN
 # =========================================================
 
 def login_user(email, password):
@@ -186,13 +196,19 @@ def login_user(email, password):
             SELECT id, name, email, password
             FROM users
             WHERE email = ?
-        """, (email.strip().lower(),)).fetchone()
+        """, (
+            email.strip().lower(),
+        )).fetchone()
 
         if not user:
+
             return None
 
         if not verify_password(password, user["password"]):
+
             return None
+
+        # Upgrade legacy password hashes
 
         if not user["password"].startswith("pbkdf2_sha256$"):
 
@@ -212,6 +228,10 @@ def login_user(email, password):
         }
 
 
+# =========================================================
+# USER REGISTRATION
+# =========================================================
+
 def register_user(name, email, password):
 
     try:
@@ -229,15 +249,15 @@ def register_user(name, email, password):
                 datetime.now().isoformat(timespec="seconds")
             ))
 
-        return True, "Account created successfully. Please log in."
+        return True, "Account created successfully! Please log in."
 
     except sqlite3.IntegrityError:
 
-        return False, "An account with this email already exists."
+        return False, "This email is already registered."
 
 
 # =========================================================
-# TASK MANAGEMENT
+# GET USER TASKS
 # =========================================================
 
 def get_tasks(user_id):
@@ -245,15 +265,32 @@ def get_tasks(user_id):
     with get_db() as conn:
 
         rows = conn.execute("""
-            SELECT id, user_id, title, category, priority,
-                   due_date, due_time, completed, created_at
+            SELECT
+                id,
+                user_id,
+                title,
+                category,
+                priority,
+                due_date,
+                due_time,
+                completed,
+                created_at
             FROM tasks
             WHERE user_id = ?
-            ORDER BY completed ASC, due_date ASC, due_time ASC
-        """, (user_id,)).fetchall()
+            ORDER BY
+                completed ASC,
+                due_date ASC,
+                due_time ASC
+        """, (
+            user_id,
+        )).fetchall()
 
     return [dict(row) for row in rows]
 
+
+# =========================================================
+# ADD TASK
+# =========================================================
 
 def add_task(
     user_id,
@@ -267,9 +304,16 @@ def add_task(
     with get_db() as conn:
 
         conn.execute("""
-            INSERT INTO tasks
-            (user_id, title, category, priority,
-             due_date, due_time, completed, created_at)
+            INSERT INTO tasks (
+                user_id,
+                title,
+                category,
+                priority,
+                due_date,
+                due_time,
+                completed,
+                created_at
+            )
             VALUES (?, ?, ?, ?, ?, ?, 0, ?)
         """, (
             user_id,
@@ -281,6 +325,10 @@ def add_task(
             datetime.now().isoformat(timespec="seconds")
         ))
 
+
+# =========================================================
+# UPDATE TASK STATUS
+# =========================================================
 
 def update_task(task_id, user_id, completed):
 
@@ -297,6 +345,10 @@ def update_task(task_id, user_id, completed):
         ))
 
 
+# =========================================================
+# DELETE TASK
+# =========================================================
+
 def delete_task(task_id, user_id):
 
     with get_db() as conn:
@@ -311,7 +363,7 @@ def delete_task(task_id, user_id):
 
 
 # =========================================================
-# SMART SUGGESTIONS
+# SMART DAILY INSIGHTS
 # =========================================================
 
 def get_insights(tasks):
@@ -357,12 +409,14 @@ def get_insights(tasks):
     suggestions = []
 
     if overdue_tasks:
+
         suggestions.append(
             f"You have {len(overdue_tasks)} overdue task(s). "
             "Review their deadlines."
         )
 
     if today_tasks:
+
         suggestions.append(
             f"{len(today_tasks)} pending task(s) are due today."
         )
@@ -373,20 +427,24 @@ def get_insights(tasks):
     ]
 
     if high_priority:
+
         suggestions.append(
             "Start with your high-priority task: "
             + high_priority[0]["title"]
-            + "."
         )
 
     if len(pending_tasks) >= 5:
+
         suggestions.append(
-            "Your task list is busy. Break larger tasks into smaller steps."
+            "You have several pending tasks. "
+            "Try breaking larger tasks into smaller steps."
         )
 
     if not suggestions:
+
         suggestions.append(
-            "Your schedule looks clear. Add a goal or enjoy your free time."
+            "Your schedule looks clear. "
+            "Add a new goal or enjoy your free time!"
         )
 
     return {
@@ -408,74 +466,359 @@ def get_insights(tasks):
 
 
 # =========================================================
-# INITIALIZE DATABASE AND SESSION
+# INITIALIZE DATABASE
 # =========================================================
 
 init_db()
 
+
 if "user" not in st.session_state:
+
     st.session_state.user = None
 
 
 # =========================================================
-# DESIGN
+# 3D FUTURISTIC GLASSMORPHISM THEME
 # =========================================================
 
 st.markdown("""
 <style>
 
+@import url(
+'https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap'
+);
+
+/* MAIN BACKGROUND */
+
 .stApp {
-    background: linear-gradient(
-        135deg,
-        #0b1220 0%,
-        #14213d 55%,
-        #172554 100%
-    );
+
+    background:
+        radial-gradient(
+            circle at 15% 15%,
+            #39206B 0%,
+            transparent 35%
+        ),
+        radial-gradient(
+            circle at 85% 80%,
+            #142F64 0%,
+            transparent 35%
+        ),
+        linear-gradient(
+            135deg,
+            #080817,
+            #11112B 55%,
+            #090D20
+        );
+
+    font-family: 'Outfit', sans-serif;
 }
 
 .block-container {
+
+    max-width: 1250px;
+
     padding-top: 2rem;
+
     padding-bottom: 3rem;
 }
 
+/* HEADINGS */
+
 h1, h2, h3 {
-    color: #f8fafc !important;
+
+    color: #FFFFFF !important;
+
+    font-family: 'Outfit', sans-serif !important;
+
+    font-weight: 700 !important;
+
+    letter-spacing: 0.5px;
 }
 
 p, label, .stMarkdown {
-    color: #e2e8f0;
+
+    color: #D5D5F0;
+
+    font-family: 'Outfit', sans-serif;
 }
 
-[data-testid="stMetric"] {
-    background: rgba(30, 41, 59, 0.92);
-    border: 1px solid #334155;
-    padding: 16px;
-    border-radius: 14px;
+/* SIDEBAR */
+
+[data-testid="stSidebar"] {
+
+    background: linear-gradient(
+        160deg,
+        #17132E,
+        #111A36,
+        #17112C
+    );
+
+    border-right: 1px solid rgba(167, 139, 250, 0.25);
 }
+
+[data-testid="stSidebar"] * {
+
+    color: #E9E7FF;
+}
+
+/* GLASS METRIC CARDS */
+
+[data-testid="stMetric"] {
+
+    background: linear-gradient(
+        145deg,
+        rgba(120, 90, 220, 0.23),
+        rgba(30, 45, 95, 0.30)
+    );
+
+    backdrop-filter: blur(18px);
+
+    border: 1px solid rgba(185, 160, 255, 0.28);
+
+    border-radius: 22px;
+
+    padding: 22px;
+
+    box-shadow:
+        0 12px 30px rgba(0, 0, 0, 0.35),
+        inset 0 1px 1px rgba(255, 255, 255, 0.12);
+
+    transition: all 0.3s ease;
+}
+
+[data-testid="stMetric"]:hover {
+
+    transform: translateY(-7px) scale(1.02);
+
+    box-shadow:
+        0 18px 35px rgba(124, 58, 237, 0.28),
+        inset 0 1px 1px rgba(255, 255, 255, 0.2);
+}
+
+[data-testid="stMetricLabel"] {
+
+    color: #C4B5FD !important;
+
+    font-size: 14px;
+}
+
+[data-testid="stMetricValue"] {
+
+    color: #FFFFFF !important;
+
+    font-weight: 800;
+
+    text-shadow: 0 0 15px rgba(167, 139, 250, 0.5);
+}
+
+/* BUTTONS */
 
 div.stButton > button,
 div.stFormSubmitButton > button {
-    border-radius: 10px;
+
+    background: linear-gradient(
+        135deg,
+        #8B5CF6,
+        #6366F1,
+        #3B82F6
+    );
+
+    color: #FFFFFF;
+
+    border: 1px solid rgba(255, 255, 255, 0.2);
+
+    border-radius: 13px;
+
+    min-height: 43px;
+
     font-weight: 600;
-    min-height: 42px;
+
+    box-shadow:
+        0 6px 0 #30206D,
+        0 10px 20px rgba(99, 102, 241, 0.3);
+
+    transition: all 0.2s ease;
 }
 
+div.stButton > button:hover,
+div.stFormSubmitButton > button:hover {
+
+    transform: translateY(-4px);
+
+    box-shadow:
+        0 9px 0 #30206D,
+        0 15px 25px rgba(139, 92, 246, 0.4);
+
+    color: #FFFFFF;
+}
+
+/* INPUT FIELDS */
+
+.stTextInput input,
+.stDateInput input,
+.stTimeInput input,
+.stSelectbox div[data-baseweb="select"] {
+
+    background: rgba(30, 30, 65, 0.9) !important;
+
+    color: #FFFFFF !important;
+
+    border: 1px solid rgba(167, 139, 250, 0.4) !important;
+
+    border-radius: 12px !important;
+}
+
+/* TASK CARDS */
+
+[data-testid="stVerticalBlockBorderWrapper"] {
+
+    background: linear-gradient(
+        145deg,
+        rgba(65, 55, 115, 0.38),
+        rgba(20, 35, 75, 0.55)
+    );
+
+    backdrop-filter: blur(15px);
+
+    border: 1px solid rgba(167, 139, 250, 0.3);
+
+    border-radius: 20px;
+
+    padding: 12px;
+
+    box-shadow:
+        0 12px 25px rgba(0, 0, 0, 0.25),
+        inset 0 1px 1px rgba(255, 255, 255, 0.08);
+
+    transition: all 0.3s ease;
+}
+
+[data-testid="stVerticalBlockBorderWrapper"]:hover {
+
+    transform: translateY(-3px);
+
+    border-color: #A78BFA;
+
+    box-shadow:
+        0 15px 30px rgba(124, 58, 237, 0.22);
+}
+
+/* PROGRESS BAR */
+
+.stProgress > div > div > div {
+
+    background: linear-gradient(
+        90deg,
+        #A855F7,
+        #6366F1,
+        #38BDF8
+    );
+
+    box-shadow: 0 0 12px rgba(139, 92, 246, 0.7);
+}
+
+.stProgress > div {
+
+    background: rgba(255, 255, 255, 0.1);
+
+    border-radius: 20px;
+}
+
+/* ALERTS */
+
+[data-testid="stAlert"] {
+
+    background: rgba(75, 60, 130, 0.3);
+
+    border: 1px solid rgba(167, 139, 250, 0.3);
+
+    border-radius: 14px;
+}
+
+/* FORMS */
+
+[data-testid="stForm"] {
+
+    background: rgba(35, 30, 75, 0.55);
+
+    backdrop-filter: blur(15px);
+
+    border: 1px solid rgba(167, 139, 250, 0.3);
+
+    border-radius: 20px;
+
+    padding: 22px;
+
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+}
+
+/* DIVIDERS */
+
+hr {
+
+    border-color: rgba(167, 139, 250, 0.25);
+}
+
+/* LOGIN TITLE */
+
 .auth-title {
+
     text-align: center;
-    font-size: 2.5rem;
+
+    font-size: 3.2rem;
+
     font-weight: 800;
-    color: #ffffff;
-    letter-spacing: 2px;
+
+    letter-spacing: 5px;
+
+    background: linear-gradient(
+        90deg,
+        #C4B5FD,
+        #F0ABFC,
+        #7DD3FC
+    );
+
+    -webkit-background-clip: text;
+
+    -webkit-text-fill-color: transparent;
+
+    filter: drop-shadow(
+        0 0 15px rgba(168, 85, 247, 0.4)
+    );
 }
 
 .auth-subtitle {
+
     text-align: center;
-    color: #cbd5e1;
-    margin-bottom: 1.5rem;
+
+    color: #C4B5FD;
+
+    margin-bottom: 2rem;
+
+    font-size: 16px;
 }
 
-.small-muted {
-    color: #94a3b8;
+/* CHECKBOX */
+
+.stCheckbox label {
+
+    color: #E9E7FF !important;
+}
+
+/* CAPTIONS */
+
+[data-testid="stCaptionContainer"] {
+
+    color: #A5B4FC !important;
+}
+
+/* SELECTED TEXT */
+
+::selection {
+
+    background: #8B5CF6;
+
+    color: white;
 }
 
 </style>
@@ -489,13 +832,13 @@ div.stFormSubmitButton > button {
 def authentication_page():
 
     st.markdown(
-        '<div class="auth-title">📅 PLANORA</div>',
+        '<div class="auth-title">✦ PLANORA ✦</div>',
         unsafe_allow_html=True
     )
 
     st.markdown(
         '<div class="auth-subtitle">'
-        'Your personal smart daily planner'
+        'Your personal space to plan, focus and achieve ✨'
         '</div>',
         unsafe_allow_html=True
     )
@@ -511,22 +854,27 @@ def authentication_page():
             label_visibility="collapsed"
         )
 
-        # LOGIN
+        # LOGIN PAGE
+
         if mode == "Login":
 
-            st.subheader("Welcome back")
+            st.subheader("Welcome Back 💜")
 
             with st.form("login_form"):
 
-                email = st.text_input("Email address")
+                email = st.text_input(
+                    "Email Address",
+                    placeholder="Enter your email"
+                )
 
                 password = st.text_input(
                     "Password",
-                    type="password"
+                    type="password",
+                    placeholder="Enter your password"
                 )
 
                 submitted = st.form_submit_button(
-                    "Login",
+                    "LOGIN ✦",
                     use_container_width=True
                 )
 
@@ -535,7 +883,7 @@ def authentication_page():
                 if not email.strip() or not password:
 
                     st.error(
-                        "Enter your email address and password."
+                        "Please enter your email and password."
                     )
 
                 else:
@@ -546,7 +894,7 @@ def authentication_page():
 
                         st.session_state.user = user
 
-                        st.success("Login successful.")
+                        st.success("Login successful!")
 
                         st.rerun()
 
@@ -556,29 +904,36 @@ def authentication_page():
                             "Invalid email address or password."
                         )
 
-        # REGISTER
+        # REGISTRATION PAGE
+
         else:
 
-            st.subheader("Create your account")
+            st.subheader("Create Your Account ✨")
 
             with st.form("register_form"):
 
-                name = st.text_input("Full name")
+                name = st.text_input(
+                    "Full Name",
+                    placeholder="Enter your name"
+                )
 
-                email = st.text_input("Email address")
+                email = st.text_input(
+                    "Email Address",
+                    placeholder="Enter your email"
+                )
 
                 password = st.text_input(
-                    "Create password",
+                    "Create Password",
                     type="password"
                 )
 
                 confirm_password = st.text_input(
-                    "Confirm password",
+                    "Confirm Password",
                     type="password"
                 )
 
                 submitted = st.form_submit_button(
-                    "Create account",
+                    "CREATE ACCOUNT ✦",
                     use_container_width=True
                 )
 
@@ -593,11 +948,15 @@ def authentication_page():
 
                 if not name.strip() or not clean_email or not password:
 
-                    st.error("Please complete all fields.")
+                    st.error(
+                        "Please complete all fields."
+                    )
 
                 elif not valid_email:
 
-                    st.error("Enter a valid email address.")
+                    st.error(
+                        "Enter a valid email address."
+                    )
 
                 elif len(password) < 8:
 
@@ -607,7 +966,9 @@ def authentication_page():
 
                 elif password != confirm_password:
 
-                    st.error("Passwords do not match.")
+                    st.error(
+                        "Passwords do not match."
+                    )
 
                 else:
 
@@ -626,8 +987,8 @@ def authentication_page():
                         st.error(message)
 
         st.caption(
-            "Your tasks are associated with your account. "
-            "Use a unique password and do not share it."
+            "✦ Organize your time. Focus on your goals. "
+            "Make every day count."
         )
 
 
@@ -642,45 +1003,53 @@ def dashboard():
     user_id = user["id"]
 
     # SIDEBAR
+
     with st.sidebar:
 
-        st.markdown("## 📅 Planora")
+        st.markdown("## ✦ PLANORA")
 
-        st.write(f"Signed in as **{user['name']}**")
+        st.write(f"Welcome, **{user['name']}**!")
 
         st.caption(user["email"])
 
         st.divider()
 
-        if st.button("Logout", use_container_width=True):
+        st.markdown("### Your Workspace")
+
+        if st.button(
+            "Logout",
+            use_container_width=True
+        ):
 
             st.session_state.user = None
 
             st.rerun()
 
-        st.markdown("---")
+        st.divider()
 
-        st.caption("Plan your day. Focus on what matters.")
+        st.caption("Plan • Focus • Achieve ✨")
 
     # MAIN TITLE
-    st.title("📅 Planora")
+
+    st.title("✦ Your Daily Dashboard")
 
     st.write(
         f"Welcome, **{user['name']}**! "
-        "Here's your productivity overview."
+        "Let's make today productive."
     )
 
     tasks = get_tasks(user_id)
 
     insights = get_insights(tasks)
 
-    # DASHBOARD METRICS
-    st.header("📊 Your Dashboard")
+    # PRODUCTIVITY OVERVIEW
+
+    st.header("📊 Productivity Overview")
 
     c1, c2, c3, c4 = st.columns(4)
 
     c1.metric(
-        "Total tasks",
+        "Total Tasks",
         insights["total"]
     )
 
@@ -695,9 +1064,11 @@ def dashboard():
     )
 
     c4.metric(
-        "Completion rate",
+        "Completion Rate",
         f'{insights["completion_rate"]}%'
     )
+
+    st.write("Your productivity progress")
 
     st.progress(
         insights["completion_rate"] / 100
@@ -706,19 +1077,20 @@ def dashboard():
     c5, c6 = st.columns(2)
 
     c5.metric(
-        "Due today",
+        "Due Today",
         insights["today"]
     )
 
     c6.metric(
-        "Overdue",
+        "Overdue Tasks",
         insights["overdue"]
     )
 
     st.divider()
 
-    # ADD TASK
-    st.header("➕ Add a new task")
+    # ADD NEW TASK
+
+    st.header("＋ Add a New Task")
 
     with st.form(
         "task_form",
@@ -726,7 +1098,7 @@ def dashboard():
     ):
 
         title = st.text_input(
-            "Task title",
+            "Task Title",
             placeholder="Example: Complete Python assignment"
         )
 
@@ -736,25 +1108,36 @@ def dashboard():
 
             category = st.selectbox(
                 "Category",
-                ["Study", "Work", "Personal", "Health"]
+                [
+                    "Study",
+                    "Work",
+                    "Personal",
+                    "Health"
+                ]
             )
 
             priority = st.selectbox(
                 "Priority",
-                ["High", "Medium", "Low"]
+                [
+                    "High",
+                    "Medium",
+                    "Low"
+                ]
             )
 
         with col2:
 
             due_date = st.date_input(
-                "Due date",
+                "Due Date",
                 value=date.today()
             )
 
-            due_time = st.time_input("Due time")
+            due_time = st.time_input(
+                "Due Time"
+            )
 
         submitted = st.form_submit_button(
-            "Add task",
+            "＋ ADD TASK",
             use_container_width=True
         )
 
@@ -762,7 +1145,9 @@ def dashboard():
 
         if not title.strip():
 
-            st.error("Please enter a task title.")
+            st.error(
+                "Please enter a task title."
+            )
 
         else:
 
@@ -775,34 +1160,37 @@ def dashboard():
                 due_time
             )
 
-            st.success("Task added successfully.")
+            st.success(
+                "Task added successfully!"
+            )
 
             st.rerun()
 
     st.divider()
 
     # MANAGE TASKS
-    st.header("📝 Manage your tasks")
+
+    st.header("📝 Manage Your Tasks")
 
     filter_option = st.selectbox(
-        "Show tasks",
+        "Filter Tasks",
         [
-            "All tasks",
-            "Pending tasks",
-            "Completed tasks"
+            "All Tasks",
+            "Pending Tasks",
+            "Completed Tasks"
         ]
     )
 
     tasks = get_tasks(user_id)
 
-    if filter_option == "Pending tasks":
+    if filter_option == "Pending Tasks":
 
         tasks = [
             task for task in tasks
             if not task["completed"]
         ]
 
-    elif filter_option == "Completed tasks":
+    elif filter_option == "Completed Tasks":
 
         tasks = [
             task for task in tasks
@@ -812,7 +1200,7 @@ def dashboard():
     if not tasks:
 
         st.info(
-            "No tasks in this view. Add a task to get started."
+            "No tasks found. Add a task to get started!"
         )
 
     for task in tasks:
@@ -826,7 +1214,7 @@ def dashboard():
                 icon = (
                     "✅"
                     if task["completed"]
-                    else "⏳"
+                    else "✦"
                 )
 
                 st.markdown(
@@ -834,9 +1222,9 @@ def dashboard():
                 )
 
                 st.caption(
-                    f"{task['category']} • "
-                    f"{task['priority']} priority • "
-                    f"Due {task['due_date']} "
+                    f"{task['category']} | "
+                    f"{task['priority']} Priority | "
+                    f"Due: {task['due_date']} "
                     f"at {task['due_time']}"
                 )
 
@@ -875,7 +1263,8 @@ def dashboard():
     st.divider()
 
     # SMART SUGGESTIONS
-    st.header("🤖 Smart daily suggestions")
+
+    st.header("🤖 Smart Daily Suggestions")
 
     latest_tasks = get_tasks(user_id)
 
@@ -883,26 +1272,28 @@ def dashboard():
 
     for suggestion in latest_insights["suggestions"]:
 
-        st.info("💡 " + suggestion)
+        st.info(
+            "💡 " + suggestion
+        )
 
     if latest_insights["next_task"]:
 
         st.success(
-            "Recommended next task: "
+            "Recommended Next Task: "
             + latest_insights["next_task"]["title"]
         )
 
     else:
 
         st.success(
-            "All tasks completed. Great work!"
+            "All tasks completed! Keep achieving your goals!"
         )
 
     st.divider()
 
-    st.caption(
-        "Planora | Built with Python, Streamlit and SQLite. "
-        "Smart suggestions are rule-based."
+    st.markdown(
+        "<center>✦ PLANORA | Designed for productivity ✦</center>",
+        unsafe_allow_html=True
     )
 
 
